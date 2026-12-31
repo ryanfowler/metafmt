@@ -21,7 +21,7 @@ strip = true
 
 [dependencies]
 clap = { version = "4.6.6", features = ["derive"] }
-cmarkfmt = { version = "0.1.2" }
+cmarkfmt = { version = "0.2.1" }
 crossbeam = { version = "0.8.4" }
 diffy = { version = "0.5.1", features = ["color"] }
 fastrand = { version = "2.5.0" }

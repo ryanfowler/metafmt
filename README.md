@@ -4,6 +4,7 @@
 configuration and text formats:
 
 - dockerfile (`Dockerfile`, `Dockerfile.*`, `*.dockerfile`, `Containerfile`, `Containerfile.*`, `*.containerfile`)
+- ini (`.ini`, `.cfg`, `.editorconfig`)
 - json (`.json`, `.jsonc`, `.hjson`, `.jwcc`)
 - markdown (`.md`, `.markdown`)
 - sql (`.sql`)
@@ -58,13 +59,13 @@ Options:
   -q, --quiet
           Do not print info to stderr
       --skip-type <SKIP_TYPES>
-          Skip formatting files of the given type [possible values: dockerfile, json, markdown, sql, toml, xml, yaml]
+          Skip formatting files of the given type [possible values: dockerfile, ini, json, markdown, sql, toml, xml, yaml]
       --stdin-filepath <STDIN_FILEPATH>
           The filepath of the data provided via stdin (used to infer filetype)
       --stdin-filetype <STDIN_FILETYPE>
           The filetype of the data provided via stdin
   -t, --type <TYPES>
-          Only format files of the given type [possible values: dockerfile, json, markdown, sql, toml, xml, yaml]
+          Only format files of the given type [possible values: dockerfile, ini, json, markdown, sql, toml, xml, yaml]
   -u, --update
           Update metafmt to the latest version
   -w, --write

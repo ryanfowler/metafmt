@@ -13,7 +13,7 @@ configuration and text formats:
 
 Requirements:
 
-- Rust >= 1.70
+- Rust >= 1.90
 
 ```sh
 cargo install metafmt --locked --force

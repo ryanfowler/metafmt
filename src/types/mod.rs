@@ -3,6 +3,7 @@ use std::path::Path;
 use clap::ValueEnum;
 
 pub mod dockerfile;
+pub mod ini;
 pub mod json;
 pub mod markdown;
 pub mod sql;
@@ -18,6 +19,8 @@ pub trait Format {
 pub enum FileType {
     #[value(alias = "docker")]
     Dockerfile,
+    #[value(alias = "cfg")]
+    Ini,
     Json,
     #[value(alias = "md")]
     Markdown,
@@ -35,6 +38,11 @@ impl FileType {
             || s.eq_ignore_ascii_case("containerfile")
         {
             Some(Self::Dockerfile)
+        } else if s.eq_ignore_ascii_case("ini")
+            || s.eq_ignore_ascii_case("cfg")
+            || s.eq_ignore_ascii_case("editorconfig")
+        {
+            Some(Self::Ini)
         } else if s.eq_ignore_ascii_case("json")
             || s.eq_ignore_ascii_case("jsonc")
             || s.eq_ignore_ascii_case("hjson")
@@ -69,6 +77,9 @@ impl FileType {
             if is_dockerfile_name(file_name) {
                 return Some(Self::Dockerfile);
             }
+            if file_name.eq_ignore_ascii_case(".editorconfig") {
+                return Some(Self::Ini);
+            }
         }
         path.extension()
             .and_then(std::ffi::OsStr::to_str)
@@ -78,6 +89,7 @@ impl FileType {
     pub fn format(&self, input: &str) -> Result<String, String> {
         match self {
             Self::Dockerfile => dockerfile::Dockerfile::default().format(input),
+            Self::Ini => ini::Ini::default().format(input),
             Self::Json => json::Json::default().format(input),
             Self::Markdown => markdown::Markdown::default().format(input),
             Self::Sql => sql::Sql::default().format(input),
@@ -114,6 +126,12 @@ mod tests {
             assert_eq!(
                 FileType::from_str_case_insensitive(ext),
                 Some(FileType::Dockerfile)
+            );
+        }
+        for ext in ["ini", "INI", "cfg", "CFG", "editorconfig", "EditorConfig"] {
+            assert_eq!(
+                FileType::from_str_case_insensitive(ext),
+                Some(FileType::Ini)
             );
         }
         for ext in [
@@ -156,7 +174,7 @@ mod tests {
                 Some(FileType::Yaml)
             );
         }
-        for ext in ["", "rs", "txt", "ini"] {
+        for ext in ["", "rs", "txt"] {
             assert_eq!(FileType::from_str_case_insensitive(ext), None);
         }
     }
@@ -186,6 +204,18 @@ mod tests {
         assert_eq!(
             FileType::from_path(Path::new("src/types/dockerfile.rs")),
             None
+        );
+        assert_eq!(
+            FileType::from_path(Path::new(".editorconfig")),
+            Some(FileType::Ini)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("setup.cfg")),
+            Some(FileType::Ini)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("config.INI")),
+            Some(FileType::Ini)
         );
         assert_eq!(
             FileType::from_path(Path::new("dir/config.JSONC")),
@@ -228,6 +258,10 @@ mod tests {
         assert_eq!(
             FileType::Dockerfile.format("from  alpine").unwrap(),
             "FROM alpine\n"
+        );
+        assert_eq!(
+            FileType::Ini.format("[sec]\na=1").unwrap(),
+            "[sec]\na = 1\n"
         );
         assert_eq!(
             FileType::Json.format("{\"a\":1}").unwrap(),

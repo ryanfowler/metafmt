@@ -1,6 +1,6 @@
 [package]
 name = "metafmt"
-version = "0.1.9"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.90"
 authors = ["Ryan Fowler"]

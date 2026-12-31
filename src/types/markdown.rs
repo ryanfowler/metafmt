@@ -57,6 +57,10 @@ b:   2
 <root><item id=\"1\"/></root>
 ```
 
+```dockerfile
+from   alpine:3.20
+```
+
 ```markdown
 #  Nested
 ```
@@ -72,6 +76,7 @@ b:   2
         assert!(formatted.contains("SELECT"));
         assert!(formatted.contains("a: 1"));
         assert!(formatted.contains("<root>\n  <item id=\"1\" />\n</root>"));
+        assert!(formatted.contains("FROM alpine:3.20"));
         assert!(formatted.contains("# Nested"));
         assert!(formatted.contains("  leave   me   alone"));
         assert_eq!(md.format(&formatted).unwrap(), formatted);

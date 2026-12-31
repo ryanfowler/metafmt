@@ -2,6 +2,7 @@ use std::path::Path;
 
 use clap::ValueEnum;
 
+pub mod dockerfile;
 pub mod json;
 pub mod markdown;
 pub mod sql;
@@ -15,6 +16,8 @@ pub trait Format {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum FileType {
+    #[value(alias = "docker")]
+    Dockerfile,
     Json,
     #[value(alias = "md")]
     Markdown,
@@ -27,7 +30,12 @@ pub enum FileType {
 
 impl FileType {
     pub fn from_str_case_insensitive(s: &str) -> Option<Self> {
-        if s.eq_ignore_ascii_case("json")
+        if s.eq_ignore_ascii_case("dockerfile")
+            || s.eq_ignore_ascii_case("docker")
+            || s.eq_ignore_ascii_case("containerfile")
+        {
+            Some(Self::Dockerfile)
+        } else if s.eq_ignore_ascii_case("json")
             || s.eq_ignore_ascii_case("jsonc")
             || s.eq_ignore_ascii_case("hjson")
             || s.eq_ignore_ascii_case("jwcc")
@@ -57,6 +65,11 @@ impl FileType {
     }
 
     pub fn from_path(path: &Path) -> Option<Self> {
+        if let Some(file_name) = path.file_name().and_then(std::ffi::OsStr::to_str) {
+            if is_dockerfile_name(file_name) {
+                return Some(Self::Dockerfile);
+            }
+        }
         path.extension()
             .and_then(std::ffi::OsStr::to_str)
             .and_then(Self::from_str_case_insensitive)
@@ -64,6 +77,7 @@ impl FileType {
 
     pub fn format(&self, input: &str) -> Result<String, String> {
         match self {
+            Self::Dockerfile => dockerfile::Dockerfile::default().format(input),
             Self::Json => json::Json::default().format(input),
             Self::Markdown => markdown::Markdown::default().format(input),
             Self::Sql => sql::Sql::default().format(input),
@@ -74,6 +88,13 @@ impl FileType {
     }
 }
 
+fn is_dockerfile_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("dockerfile")
+        || name.eq_ignore_ascii_case("containerfile")
+        || (name.starts_with("Dockerfile.") && name.len() > "Dockerfile.".len())
+        || (name.starts_with("Containerfile.") && name.len() > "Containerfile.".len())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -82,6 +103,19 @@ mod tests {
 
     #[test]
     fn test_from_str_case_insensitive() {
+        for ext in [
+            "dockerfile",
+            "Dockerfile",
+            "docker",
+            "DOCKER",
+            "containerfile",
+            "Containerfile",
+        ] {
+            assert_eq!(
+                FileType::from_str_case_insensitive(ext),
+                Some(FileType::Dockerfile)
+            );
+        }
         for ext in [
             "json", "JSON", "jsonc", "JsonC", "hjson", "HJSON", "jwcc", "JWCC",
         ] {
@@ -130,6 +164,30 @@ mod tests {
     #[test]
     fn test_from_path() {
         assert_eq!(
+            FileType::from_path(Path::new("Dockerfile")),
+            Some(FileType::Dockerfile)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("docker/Dockerfile.prod")),
+            Some(FileType::Dockerfile)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("app.dockerfile")),
+            Some(FileType::Dockerfile)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("Containerfile")),
+            Some(FileType::Dockerfile)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("Containerfile.dev")),
+            Some(FileType::Dockerfile)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("src/types/dockerfile.rs")),
+            None
+        );
+        assert_eq!(
             FileType::from_path(Path::new("dir/config.JSONC")),
             Some(FileType::Json)
         );
@@ -167,6 +225,10 @@ mod tests {
 
     #[test]
     fn test_format_dispatch() {
+        assert_eq!(
+            FileType::Dockerfile.format("from  alpine").unwrap(),
+            "FROM alpine\n"
+        );
         assert_eq!(
             FileType::Json.format("{\"a\":1}").unwrap(),
             "{\n  \"a\": 1\n}\n"

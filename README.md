@@ -7,6 +7,7 @@ configuration and text formats:
 - markdown (`.md`, `.markdown`)
 - sql (`.sql`)
 - toml (`.toml`)
+- xml (`.xml`, `.svg`, `.plist`, `.csproj`, `.xhtml`, `.xsd`, `.xsl`, `.xslt`)
 - yaml (`.yaml`, `.yml`)
 
 ### Install from source
@@ -56,13 +57,13 @@ Options:
   -q, --quiet
           Do not print info to stderr
       --skip-type <SKIP_TYPES>
-          Skip formatting files of the given type [possible values: json, markdown, sql, toml, yaml]
+          Skip formatting files of the given type [possible values: json, markdown, sql, toml, xml, yaml]
       --stdin-filepath <STDIN_FILEPATH>
           The filepath of the data provided via stdin (used to infer filetype)
       --stdin-filetype <STDIN_FILETYPE>
           The filetype of the data provided via stdin
   -t, --type <TYPES>
-          Only format files of the given type [possible values: json, markdown, sql, toml, yaml]
+          Only format files of the given type [possible values: json, markdown, sql, toml, xml, yaml]
   -u, --update
           Update metafmt to the latest version
   -w, --write

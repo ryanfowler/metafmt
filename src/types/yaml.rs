@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::Format;
 
 #[derive(Clone, Copy, Default)]
@@ -20,8 +22,12 @@ fn format_yaml(input: &str) -> Result<String, String> {
     // Validate YAML syntax using yaml-rust2.
     validate_yaml(input)?;
 
-    // Normalize line endings to LF.
-    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    // Normalize line endings to LF only when CR is present.
+    let normalized: Cow<'_, str> = if input.contains('\r') {
+        Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(input)
+    };
 
     // Tokenize lines.
     let tokens = tokenize(&normalized);
@@ -43,7 +49,7 @@ fn validate_yaml(input: &str) -> Result<(), String> {
 #[derive(Debug, Clone)]
 enum Token {
     DocumentStart {
-        trailing_comment: Option<String>,
+        trailing: Option<String>,
     },
     DocumentEnd {
         trailing_comment: Option<String>,
@@ -59,7 +65,6 @@ enum Token {
         key: String,
         value: Option<String>,
         inline_comment: Option<String>,
-        is_merge_tag: bool,
     },
     SequenceEntry {
         indent: usize,
@@ -103,7 +108,11 @@ fn find_inline_comment(s: &str) -> Option<usize> {
             b'\\' if in_double_quote => {
                 i += 1; // skip escaped char
             }
-            b'#' if !in_single_quote && !in_double_quote && i > 0 && bytes[i - 1] == b' ' => {
+            b'#' if !in_single_quote
+                && !in_double_quote
+                && i > 0
+                && matches!(bytes[i - 1], b' ' | b'\t') =>
+            {
                 return Some(i)
             }
             _ => {}
@@ -160,15 +169,12 @@ fn tokenize(input: &str) -> Vec<Token> {
         // Document start: ---
         if trimmed == "---" || trimmed.starts_with("--- ") || trimmed.starts_with("---\t") {
             let rest = trimmed.strip_prefix("---").unwrap().trim();
-            let trailing_comment = if rest.starts_with('#') {
-                Some(rest.to_string())
-            } else if rest.is_empty() {
+            let trailing = if rest.is_empty() {
                 None
             } else {
-                // Something like "--- value", treat as trailing comment if it starts with #
-                None
+                Some(rest.to_string())
             };
-            tokens.push(Token::DocumentStart { trailing_comment });
+            tokens.push(Token::DocumentStart { trailing });
             i += 1;
             continue;
         }
@@ -261,8 +267,6 @@ fn tokenize(input: &str) -> Vec<Token> {
                     let key = val[..colon_pos].trim().to_string();
                     let after_colon = val[colon_pos + 1..].trim();
 
-                    let is_merge = key == "<<";
-
                     let (map_value, map_comment) = if after_colon.is_empty() {
                         (None, inline_comment)
                     } else {
@@ -286,7 +290,6 @@ fn tokenize(input: &str) -> Vec<Token> {
                         key,
                         value: map_value,
                         inline_comment: map_comment,
-                        is_merge_tag: is_merge,
                     });
 
                     // Check if the mapping value is a block scalar header.
@@ -304,7 +307,6 @@ fn tokenize(input: &str) -> Vec<Token> {
                             indent: mk_indent,
                             key,
                             inline_comment: mk_comment,
-                            is_merge_tag,
                             ..
                         } = mk
                         {
@@ -314,7 +316,6 @@ fn tokenize(input: &str) -> Vec<Token> {
                                 key,
                                 value: None,
                                 inline_comment: None,
-                                is_merge_tag,
                             });
                             tokens.push(Token::BlockScalarHeader {
                                 indent: mk_indent + INDENT_WIDTH,
@@ -349,7 +350,6 @@ fn tokenize(input: &str) -> Vec<Token> {
         if let Some(colon_pos) = find_mapping_colon(trimmed) {
             let key = trimmed[..colon_pos].trim().to_string();
             let after_colon = trimmed[colon_pos + 1..].trim();
-            let is_merge = key == "<<";
 
             let (value, inline_comment) = if after_colon.is_empty() {
                 (None, None)
@@ -376,7 +376,6 @@ fn tokenize(input: &str) -> Vec<Token> {
                         key,
                         value: None,
                         inline_comment: None,
-                        is_merge_tag: is_merge,
                     });
                     tokens.push(Token::BlockScalarHeader {
                         indent: indent + INDENT_WIDTH,
@@ -396,7 +395,6 @@ fn tokenize(input: &str) -> Vec<Token> {
                 key,
                 value,
                 inline_comment,
-                is_merge_tag: is_merge,
             });
             i += 1;
             continue;
@@ -413,21 +411,41 @@ fn tokenize(input: &str) -> Vec<Token> {
     tokens
 }
 
+fn split_header_comment(s: &str) -> (&str, Option<&str>) {
+    match find_inline_comment(s) {
+        Some(pos) => (s[..pos].trim_end(), Some(&s[pos..])),
+        None => (s.trim_end(), None),
+    }
+}
+
 fn is_block_scalar_header(s: &str) -> bool {
-    let first = s.as_bytes().first();
-    matches!(first, Some(b'|') | Some(b'>'))
+    let (header, _) = split_header_comment(s);
+    let bytes = header.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    if !matches!(first, b'|' | b'>') {
+        return false;
+    }
+    match rest {
+        [] => true,
+        [a] => matches!(a, b'+' | b'-' | b'1'..=b'9'),
+        [a, b] => {
+            (matches!(a, b'+' | b'-') && matches!(b, b'1'..=b'9'))
+                || (matches!(a, b'1'..=b'9') && matches!(b, b'+' | b'-'))
+        }
+        _ => false,
+    }
+}
+
+fn is_keep_chomping(header: &str) -> bool {
+    header.contains('+')
 }
 
 fn split_block_scalar_header(s: &str) -> (String, Option<String>) {
     // Split "|-" or ">+" or "|2-" from trailing comment.
-    match find_inline_comment(s) {
-        Some(pos) => {
-            let header = s[..pos].trim_end().to_string();
-            let comment = s[pos..].to_string();
-            (header, Some(comment))
-        }
-        None => (s.to_string(), None),
-    }
+    let (header, comment) = split_header_comment(s);
+    (header.to_string(), comment.map(str::to_string))
 }
 
 fn find_mapping_colon(s: &str) -> Option<usize> {
@@ -498,6 +516,13 @@ impl IndentMapper {
         self.stack.len() - 1
     }
 
+    fn peek_depth(&self, raw_indent: usize) -> usize {
+        self.stack
+            .iter()
+            .take_while(|&&level| level < raw_indent)
+            .count()
+    }
+
     fn reset(&mut self) {
         self.stack = vec![0];
     }
@@ -508,56 +533,29 @@ fn emit(tokens: &[Token]) -> String {
     let mut mapper = IndentMapper::new();
     let mut prev_was_blank = false;
     let mut in_block_scalar = false;
+    let mut block_scalar_keep_chomping = false;
     let mut block_scalar_base_indent: Option<usize> = 0.into();
     let mut block_scalar_canonical_indent: usize = 0;
-    let mut skip_until_undent: Option<usize> = None;
     let mut i = 0;
 
     while i < tokens.len() {
         let token = &tokens[i];
 
-        // Handle merge tag skipping.
-        if let Some(skip_indent) = skip_until_undent {
-            match token {
-                Token::MappingKey { indent, .. }
-                | Token::SequenceEntry { indent, .. }
-                | Token::Comment { indent, .. }
-                | Token::Continuation { indent, .. }
-                | Token::BlockScalarHeader { indent, .. } => {
-                    if *indent > skip_indent {
-                        i += 1;
-                        continue;
-                    }
-                    skip_until_undent = None;
-                }
-                Token::BlockScalarLine { .. } => {
-                    i += 1;
-                    continue;
-                }
-                Token::Blank => {
-                    i += 1;
-                    continue;
-                }
-                _ => {
-                    skip_until_undent = None;
-                }
-            }
-        }
-
         match token {
-            Token::DocumentStart { trailing_comment } => {
+            Token::DocumentStart { trailing } => {
                 if !output.is_empty() && !output.ends_with('\n') {
                     output.push('\n');
                 }
                 output.push_str("---");
-                if let Some(comment) = trailing_comment {
+                if let Some(rest) = trailing {
                     output.push(' ');
-                    output.push_str(comment);
+                    output.push_str(rest);
                 }
                 output.push('\n');
                 prev_was_blank = false;
                 mapper.reset();
                 in_block_scalar = false;
+                block_scalar_keep_chomping = false;
             }
             Token::DocumentEnd { trailing_comment } => {
                 if !output.is_empty() && !output.ends_with('\n') {
@@ -572,11 +570,14 @@ fn emit(tokens: &[Token]) -> String {
                 prev_was_blank = false;
                 mapper.reset();
                 in_block_scalar = false;
+                block_scalar_keep_chomping = false;
             }
             Token::Directive(text) => {
                 output.push_str(text);
                 output.push('\n');
                 prev_was_blank = false;
+                in_block_scalar = false;
+                block_scalar_keep_chomping = false;
             }
             Token::Blank => {
                 if in_block_scalar {
@@ -589,8 +590,9 @@ fn emit(tokens: &[Token]) -> String {
             Token::Comment { indent, text } => {
                 if in_block_scalar {
                     in_block_scalar = false;
+                    block_scalar_keep_chomping = false;
                 }
-                let depth = mapper.depth_for(*indent);
+                let depth = mapper.peek_depth(*indent);
                 let canonical_indent = depth * INDENT_WIDTH;
                 write_indent(&mut output, canonical_indent);
                 output.push_str(text);
@@ -602,15 +604,10 @@ fn emit(tokens: &[Token]) -> String {
                 key,
                 value,
                 inline_comment,
-                is_merge_tag,
             } => {
                 if in_block_scalar {
                     in_block_scalar = false;
-                }
-                if *is_merge_tag {
-                    skip_until_undent = Some(*indent);
-                    i += 1;
-                    continue;
+                    block_scalar_keep_chomping = false;
                 }
 
                 let depth = mapper.depth_for(*indent);
@@ -639,6 +636,7 @@ fn emit(tokens: &[Token]) -> String {
                         output.push_str(&line);
                         output.push('\n');
                         in_block_scalar = true;
+                        block_scalar_keep_chomping = is_keep_chomping(header);
                         block_scalar_base_indent = None;
                         // The canonical indent for the block scalar content is
                         // based on the mapping key's indent.
@@ -652,8 +650,7 @@ fn emit(tokens: &[Token]) -> String {
                 }
 
                 if let Some(val) = value {
-                    let full_line = format!("{} {}", line, val);
-                    if full_line.len() > MAX_LINE_LENGTH && can_break_value(val) {
+                    if line.len() + 1 + val.len() > MAX_LINE_LENGTH && can_break_value(val) {
                         if let Some(comment) = inline_comment {
                             line.push(' ');
                             line.push_str(comment);
@@ -690,6 +687,7 @@ fn emit(tokens: &[Token]) -> String {
             } => {
                 if in_block_scalar {
                     in_block_scalar = false;
+                    block_scalar_keep_chomping = false;
                 }
 
                 let depth = mapper.depth_for(*indent);
@@ -717,9 +715,8 @@ fn emit(tokens: &[Token]) -> String {
                                 key,
                                 value: mk_val,
                                 inline_comment: mk_comment,
-                                is_merge_tag,
                                 indent: mk_indent,
-                            } if !is_merge_tag => {
+                            } => {
                                 line.push(' ');
                                 line.push_str(key);
                                 line.push(':');
@@ -746,6 +743,7 @@ fn emit(tokens: &[Token]) -> String {
                                         output.push_str(&line);
                                         output.push('\n');
                                         in_block_scalar = true;
+                                        block_scalar_keep_chomping = is_keep_chomping(header);
                                         block_scalar_base_indent = None;
                                         block_scalar_canonical_indent = canonical_indent;
                                         mapper.depth_for(*hdr_indent);
@@ -784,6 +782,7 @@ fn emit(tokens: &[Token]) -> String {
                                 output.push_str(&line);
                                 output.push('\n');
                                 in_block_scalar = true;
+                                block_scalar_keep_chomping = is_keep_chomping(header);
                                 block_scalar_base_indent = None;
                                 block_scalar_canonical_indent = canonical_indent;
                                 mapper.depth_for(*hdr_indent);
@@ -819,6 +818,7 @@ fn emit(tokens: &[Token]) -> String {
                 output.push('\n');
 
                 in_block_scalar = true;
+                block_scalar_keep_chomping = is_keep_chomping(header);
                 block_scalar_base_indent = None;
                 block_scalar_canonical_indent = canonical_indent;
                 prev_was_blank = false;
@@ -843,6 +843,7 @@ fn emit(tokens: &[Token]) -> String {
             Token::Continuation { indent, text } => {
                 if in_block_scalar {
                     in_block_scalar = false;
+                    block_scalar_keep_chomping = false;
                 }
                 let depth = mapper.depth_for(*indent);
                 let canonical_indent = depth * INDENT_WIDTH;
@@ -861,24 +862,52 @@ fn emit(tokens: &[Token]) -> String {
         output.push('\n');
     }
 
-    // Remove trailing blank lines (keep just the final newline).
-    while output.ends_with("\n\n") {
-        output.pop();
+    // Remove trailing blank lines (keep just the final newline),
+    // unless the document ends inside a keep-chomping (+ block scalar).
+    if !(in_block_scalar && block_scalar_keep_chomping) {
+        while output.ends_with("\n\n") {
+            output.pop();
+        }
     }
 
     output
 }
 
-fn write_indent(s: &mut String, indent: usize) {
-    for _ in 0..indent {
-        s.push(' ');
+fn write_indent(s: &mut String, mut indent: usize) {
+    const SPACES: &str = "                                ";
+    while indent >= SPACES.len() {
+        s.push_str(SPACES);
+        indent -= SPACES.len();
+    }
+    if indent > 0 {
+        s.push_str(&SPACES[..indent]);
     }
 }
 
 fn can_break_value(val: &str) -> bool {
-    // Don't break flow mappings/sequences or quoted strings.
-    let first = val.as_bytes().first();
-    !matches!(first, Some(b'{') | Some(b'[') | Some(b'"') | Some(b'\''))
+    // Don't break flow mappings/sequences, quoted strings, anchors, aliases, or tags.
+    let bytes = val.as_bytes();
+    if matches!(
+        bytes.first(),
+        Some(b'{' | b'[' | b'"' | b'\'' | b'&' | b'*' | b'!' | b'#')
+    ) {
+        return false;
+    }
+    // Don't break values that would be parsed as sequence/mapping indicators on a new line.
+    if matches!(bytes.first(), Some(b'-' | b'?' | b':'))
+        && (bytes.len() == 1 || matches!(bytes.get(1), Some(b' ' | b'\t')))
+    {
+        return false;
+    }
+    // Don't break values containing inline comments or mapping-like colons.
+    if find_inline_comment(val).is_some()
+        || val.contains(": ")
+        || val.contains(":\t")
+        || val.ends_with(':')
+    {
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -975,12 +1004,12 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_tag_removal() {
+    fn test_merge_tag_preserved() {
         let input = "base: &base\n  key: value\nderived:\n  <<: *base\n  extra: stuff\n";
         let result = format_yaml(input).unwrap();
         assert_eq!(
             result,
-            "base: &base\n  key: value\nderived:\n  extra: stuff\n"
+            "base: &base\n  key: value\nderived:\n  <<: *base\n  extra: stuff\n"
         );
     }
 
@@ -1022,5 +1051,251 @@ mod tests {
             result,
             "defaults: &defaults\n  adapter: postgres\nproduction:\n  database: myapp\n  adapter: postgres\n"
         );
+    }
+
+    fn assert_semantically_equivalent(input: &str, output: &str) {
+        let before =
+            yaml_rust2::YamlLoader::load_from_str(input).expect("input should parse as valid YAML");
+        let after = yaml_rust2::YamlLoader::load_from_str(output)
+            .expect("formatted output should parse as valid YAML");
+        assert_eq!(
+            before, after,
+            "YAML semantics changed after formatting.\n\nInput:\n{input}\n\nOutput:\n{output}"
+        );
+    }
+
+    #[test]
+    fn test_merge_tag_variants_preserved() {
+        let input = "a: &a\n  x: 1\nb: &b\n  y: 2\nmerged:\n  <<: [*a, *b]\n  z: 3\nlist:\n  - <<: *a\n    w: 4\n";
+        let result = format_yaml(input).unwrap();
+        assert_eq!(result, input);
+        assert_semantically_equivalent(input, &result);
+    }
+
+    #[test]
+    fn test_keep_chomping_block_scalar_preserves_trailing_newlines() {
+        let cases = [
+            "kept: |+\n  line one\n  line two\n\n",
+            "kept: |+\n  line one\n\n\n",
+            "kept: >+\n  folded line\n\n",
+            "kept: |2+\n  indented\n\n",
+            "kept: |+2\n  indented\n\n",
+            "items:\n  - |+\n    in sequence\n\n",
+        ];
+        for input in cases {
+            let result = format_yaml(input).unwrap();
+            assert_eq!(result, input, "failed for input: {input:?}");
+            assert_semantically_equivalent(input, &result);
+            // Idempotency.
+            assert_eq!(format_yaml(&result).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn test_keep_chomping_followed_by_sibling_and_doc_marker() {
+        let input = "kept: |+\n  line one\n\nnext: value\n\n\n";
+        let result = format_yaml(input).unwrap();
+        assert_eq!(result, "kept: |+\n  line one\n\nnext: value\n");
+        assert_semantically_equivalent(input, &result);
+        assert_eq!(format_yaml(&result).unwrap(), result);
+
+        let multi = "kept: |+\n  line one\n---\nsecond: value\n\n\n";
+        let result_multi = format_yaml(multi).unwrap();
+        assert_eq!(result_multi, "kept: |+\n  line one\n---\nsecond: value\n");
+        assert_semantically_equivalent(multi, &result_multi);
+    }
+
+    #[test]
+    fn test_clip_and_strip_block_scalars_trim_trailing_blank_lines() {
+        let input_clip = "text: |\n  line one\n\n\n";
+        let result_clip = format_yaml(input_clip).unwrap();
+        assert_eq!(result_clip, "text: |\n  line one\n");
+        assert_semantically_equivalent(input_clip, &result_clip);
+
+        let input_strip = "text: |-\n  line one\n\n\n";
+        let result_strip = format_yaml(input_strip).unwrap();
+        assert_eq!(result_strip, "text: |-\n  line one\n");
+        assert_semantically_equivalent(input_strip, &result_strip);
+    }
+
+    #[test]
+    fn test_comment_does_not_corrupt_indent_stack() {
+        let input = "\
+parent:
+    child1: 1
+  # oddly indented comment
+    child2: 2
+      # deeper comment
+    child3: 3
+";
+        let result = format_yaml(input).unwrap();
+        assert_eq!(
+            result,
+            "\
+parent:
+  child1: 1
+  # oddly indented comment
+  child2: 2
+    # deeper comment
+  child3: 3
+"
+        );
+        assert_semantically_equivalent(input, &result);
+
+        let input_before_children = "\
+parent:
+  # comment before 4-space children
+    child1: a
+    child2: b
+";
+        let result2 = format_yaml(input_before_children).unwrap();
+        assert_eq!(
+            result2,
+            "\
+parent:
+  # comment before 4-space children
+  child1: a
+  child2: b
+"
+        );
+        assert_semantically_equivalent(input_before_children, &result2);
+    }
+
+    #[test]
+    fn test_document_start_preserves_trailing_value_and_tag() {
+        let cases = [
+            ("--- hello\n", "--- hello\n"),
+            ("---\thello\n", "--- hello\n"),
+            ("--- [1, 2, 3]\n", "--- [1, 2, 3]\n"),
+            ("--- !custom\nkey: value\n", "--- !custom\nkey: value\n"),
+            (
+                "--- # doc comment\nkey: value\n",
+                "--- # doc comment\nkey: value\n",
+            ),
+        ];
+        for (input, expected) in cases {
+            let result = format_yaml(input).unwrap();
+            assert_eq!(result, expected, "failed for input: {input:?}");
+            assert_semantically_equivalent(input, &result);
+        }
+    }
+
+    #[test]
+    fn test_is_block_scalar_header_validation() {
+        // Valid headers.
+        for valid in [
+            "|",
+            ">",
+            "|+",
+            "|-",
+            ">+",
+            ">-",
+            "|1",
+            "|9",
+            "|2+",
+            "|+2",
+            "|-3",
+            "|3-",
+            ">4+",
+            ">+4",
+            "| # comment",
+            "|+2\t# tab comment",
+        ] {
+            assert!(
+                is_block_scalar_header(valid),
+                "expected valid header: {valid:?}"
+            );
+        }
+
+        // Invalid headers.
+        for invalid in [
+            "",
+            "abc",
+            "|0",
+            ">0",
+            "|10",
+            "|+-",
+            "|++",
+            "|--",
+            "|foo",
+            "| foo",
+            ">|bar",
+            "|#nospace",
+            "|22",
+        ] {
+            assert!(
+                !is_block_scalar_header(invalid),
+                "expected invalid header: {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_inline_comment_with_tab() {
+        assert_eq!(find_inline_comment("value # comment"), Some(6));
+        assert_eq!(find_inline_comment("value\t# comment"), Some(6));
+        assert_eq!(find_inline_comment("value#notcomment"), None);
+        assert_eq!(find_inline_comment("\"quoted\t# not comment\""), None);
+        assert_eq!(find_inline_comment("'single\t# not comment'"), None);
+
+        let input = "key: value\t# tab comment\n";
+        let result = format_yaml(input).unwrap();
+        assert_eq!(result, "key: value # tab comment\n");
+        assert_semantically_equivalent(input, &result);
+    }
+
+    #[test]
+    fn test_can_break_value_safety() {
+        // Must not break anchors, aliases, tags, flow collections, quotes, comments, or colons.
+        assert!(!can_break_value("&anchor some value"));
+        assert!(!can_break_value("*alias"));
+        assert!(!can_break_value("!tag some value"));
+        assert!(!can_break_value("!!str some value"));
+        assert!(!can_break_value("{a: 1, b: 2}"));
+        assert!(!can_break_value("[1, 2, 3]"));
+        assert!(!can_break_value("\"quoted\""));
+        assert!(!can_break_value("'single quoted'"));
+        assert!(!can_break_value("value # comment"));
+        assert!(!can_break_value("value\t# comment"));
+        assert!(!can_break_value("foo: bar"));
+        assert!(!can_break_value("foo:"));
+        assert!(!can_break_value("- item"));
+        assert!(!can_break_value("? key"));
+
+        // Plain scalars without dangerous syntax can break.
+        assert!(can_break_value("plain scalar value"));
+        assert!(can_break_value("https://example.com/path/to/resource"));
+
+        // Verify long anchored/tagged/aliased values stay on the same line and preserve semantics.
+        let long_suffix = "a".repeat(90);
+        let anchored = format!("long_key_name: &my_anchor {long_suffix}\n");
+        let anchored_out = format_yaml(&anchored).unwrap();
+        assert_eq!(anchored_out, anchored);
+        assert_semantically_equivalent(&anchored, &anchored_out);
+
+        let tagged = format!("long_key_name: !!str {long_suffix}\n");
+        let tagged_out = format_yaml(&tagged).unwrap();
+        assert_eq!(tagged_out, tagged);
+        assert_semantically_equivalent(&tagged, &tagged_out);
+
+        let plain = format!("long_key_name: {long_suffix}\n");
+        let plain_out = format_yaml(&plain).unwrap();
+        assert_eq!(plain_out, format!("long_key_name:\n  {long_suffix}\n"));
+        assert_semantically_equivalent(&plain, &plain_out);
+    }
+
+    #[test]
+    fn test_write_indent_and_cr_normalization() {
+        let mut s = String::new();
+        write_indent(&mut s, 0);
+        assert_eq!(s, "");
+        write_indent(&mut s, 2);
+        assert_eq!(s, "  ");
+        s.clear();
+        write_indent(&mut s, 70);
+        assert_eq!(s.len(), 70);
+        assert!(s.bytes().all(|b| b == b' '));
+
+        assert_eq!(format_yaml("a: 1\rb: 2\r").unwrap(), "a: 1\nb: 2\n");
     }
 }

@@ -2,6 +2,7 @@
 name = "metafmt"
 version = "0.1.9"
 edition = "2021"
+rust-version = "1.90"
 authors = ["Ryan Fowler"]
 description = "A CLI for formatting configuration files"
 repository = "https://github.com/ryanfowler/metafmt"
@@ -19,21 +20,23 @@ lto = true
 opt-level = 3
 strip = true
 
+[features]
+default = ["self-update"]
+self-update = ["dep:flate2", "dep:serde", "dep:tar", "dep:ureq"]
+
 [dependencies]
 clap = { version = "4.6.6", features = ["derive"] }
 cmarkfmt = { version = "0.2.1" }
-crossbeam = { version = "0.8.4" }
 diffy = { version = "0.5.1", features = ["color"] }
 fastrand = { version = "2.5.0" }
 fjson = { version = "0.3.1" }
-flate2 = { version = "1.1.9" }
+flate2 = { version = "1.1.9", optional = true }
 ignore = { version = "0.4.33" }
 mimalloc = { version = "3.7.3" }
-rand = { version = "0.10.2" }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"], optional = true }
 sqlformat = { version = "0.5.0" }
-tar = { version = "0.4.46" }
+tar = { version = "0.4.46", optional = true }
 termcolor = { version = "1.4.1" }
 toml_edit = { version = "0.25.13" }
-ureq = { version = "3.4.0", features = ["json"] }
+ureq = { version = "3.4.0", features = ["json"], optional = true }
 yaml-rust2 = { version = "0.13" }

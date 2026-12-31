@@ -1,9 +1,153 @@
+use std::path::Path;
+
+use clap::ValueEnum;
+
 pub mod json;
 pub mod markdown;
 pub mod sql;
 pub mod toml;
 pub mod yaml;
 
-pub(crate) trait Format {
+pub trait Format {
     fn format(&self, input: &str) -> Result<String, String>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum FileType {
+    Json,
+    #[value(alias = "md")]
+    Markdown,
+    Sql,
+    Toml,
+    #[value(alias = "yml")]
+    Yaml,
+}
+
+impl FileType {
+    pub fn from_str_case_insensitive(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("json")
+            || s.eq_ignore_ascii_case("jsonc")
+            || s.eq_ignore_ascii_case("hjson")
+            || s.eq_ignore_ascii_case("jwcc")
+        {
+            Some(Self::Json)
+        } else if s.eq_ignore_ascii_case("md") || s.eq_ignore_ascii_case("markdown") {
+            Some(Self::Markdown)
+        } else if s.eq_ignore_ascii_case("sql") {
+            Some(Self::Sql)
+        } else if s.eq_ignore_ascii_case("toml") {
+            Some(Self::Toml)
+        } else if s.eq_ignore_ascii_case("yaml") || s.eq_ignore_ascii_case("yml") {
+            Some(Self::Yaml)
+        } else {
+            None
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Option<Self> {
+        path.extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(Self::from_str_case_insensitive)
+    }
+
+    pub fn format(&self, input: &str) -> Result<String, String> {
+        match self {
+            Self::Json => json::Json::default().format(input),
+            Self::Markdown => markdown::Markdown::default().format(input),
+            Self::Sql => sql::Sql::default().format(input),
+            Self::Toml => toml::Toml::default().format(input),
+            Self::Yaml => yaml::Yaml::default().format(input),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::FileType;
+
+    #[test]
+    fn test_from_str_case_insensitive() {
+        for ext in [
+            "json", "JSON", "jsonc", "JsonC", "hjson", "HJSON", "jwcc", "JWCC",
+        ] {
+            assert_eq!(
+                FileType::from_str_case_insensitive(ext),
+                Some(FileType::Json)
+            );
+        }
+        for ext in ["md", "MD", "markdown", "Markdown", "MARKDOWN"] {
+            assert_eq!(
+                FileType::from_str_case_insensitive(ext),
+                Some(FileType::Markdown)
+            );
+        }
+        for ext in ["sql", "SQL", "Sql"] {
+            assert_eq!(
+                FileType::from_str_case_insensitive(ext),
+                Some(FileType::Sql)
+            );
+        }
+        for ext in ["toml", "TOML", "Toml"] {
+            assert_eq!(
+                FileType::from_str_case_insensitive(ext),
+                Some(FileType::Toml)
+            );
+        }
+        for ext in ["yaml", "YAML", "yml", "YML", "Yaml"] {
+            assert_eq!(
+                FileType::from_str_case_insensitive(ext),
+                Some(FileType::Yaml)
+            );
+        }
+        for ext in ["", "rs", "txt", "xml", "ini"] {
+            assert_eq!(FileType::from_str_case_insensitive(ext), None);
+        }
+    }
+
+    #[test]
+    fn test_from_path() {
+        assert_eq!(
+            FileType::from_path(Path::new("dir/config.JSONC")),
+            Some(FileType::Json)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("README.MD")),
+            Some(FileType::Markdown)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("docs/guide.markdown")),
+            Some(FileType::Markdown)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("migrations/001.sql")),
+            Some(FileType::Sql)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("Cargo.toml")),
+            Some(FileType::Toml)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new(".github/workflows/ci.YML")),
+            Some(FileType::Yaml)
+        );
+        assert_eq!(FileType::from_path(Path::new("Makefile")), None);
+        assert_eq!(FileType::from_path(Path::new("src/main.rs")), None);
+    }
+
+    #[test]
+    fn test_format_dispatch() {
+        assert_eq!(
+            FileType::Json.format("{\"a\":1}").unwrap(),
+            "{\n  \"a\": 1\n}\n"
+        );
+        assert_eq!(FileType::Sql.format("select 1").unwrap(), "SELECT\n  1\n");
+        assert_eq!(FileType::Toml.format("a=1").unwrap(), "a = 1\n");
+        assert_eq!(FileType::Yaml.format("a:   1").unwrap(), "a: 1\n");
+        assert_eq!(
+            FileType::Markdown.format("#  Title\n").unwrap(),
+            "# Title\n"
+        );
+    }
 }

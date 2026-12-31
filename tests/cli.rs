@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::Write,
+    io::{self, Write},
     iter::repeat_with,
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -42,12 +42,13 @@ fn run_metafmt_stdin(args: &[&str], stdin_data: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("failed to spawn metafmt");
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(stdin_data.as_bytes())
-        .expect("failed to write stdin");
+    if let Some(mut stdin) = child.stdin.take() {
+        match stdin.write_all(stdin_data.as_bytes()) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => {}
+            Err(err) => panic!("failed to write stdin: {err}"),
+        }
+    }
     child
         .wait_with_output()
         .expect("failed to wait for metafmt")
@@ -103,6 +104,11 @@ fn test_cli_stdin_filetype_and_filepath() {
     // Missing both flags errors
     let out = run_metafmt_stdin(&["-"], "a = 1\n");
     assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--stdin-filetype") && stderr.contains("--stdin-filepath"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

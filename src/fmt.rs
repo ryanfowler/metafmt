@@ -92,9 +92,13 @@ pub fn format(paths: Vec<PathBuf>, ops: Options) -> i32 {
             Some(walk) => walk,
             None => return 1,
         };
-        let roots = Arc::new(valid_paths);
+        let single_root = if single_root {
+            Some(Arc::new(valid_paths[0].clone()))
+        } else {
+            None
+        };
         walkbuilder.build_parallel().run(|| {
-            let roots = roots.clone();
+            let single_root = single_root.clone();
             let ops = ops.clone();
             let writer = writer.clone();
             let counts = counts.clone();
@@ -134,8 +138,7 @@ pub fn format(paths: Vec<PathBuf>, ops: Options) -> i32 {
 
                 buf.clear();
                 let outcome = check_file(
-                    &roots,
-                    single_root,
+                    single_root.as_deref().map(PathBuf::as_path),
                     path,
                     &mut in_buf,
                     &mut buf,
@@ -160,9 +163,9 @@ pub fn format(paths: Vec<PathBuf>, ops: Options) -> i32 {
     out
 }
 
-fn display_path<'a>(roots: &[PathBuf], single_root: bool, path: &'a Path) -> &'a Path {
-    if single_root {
-        if let Ok(stripped) = path.strip_prefix(&roots[0]) {
+fn display_path<'a>(single_root: Option<&Path>, path: &'a Path) -> &'a Path {
+    if let Some(root) = single_root {
+        if let Ok(stripped) = path.strip_prefix(root) {
             if !stripped.as_os_str().is_empty() {
                 return stripped;
             }
@@ -236,15 +239,14 @@ fn build_walk(paths: &[PathBuf], ops: &Options, writer: &BufferWriter) -> Option
 }
 
 fn check_file(
-    roots: &[PathBuf],
-    single_root: bool,
+    single_root: Option<&Path>,
     path: &Path,
     in_buf: &mut String,
     buf: &mut Buffer,
     file_type: FileType,
     ops: &Options,
 ) -> Outcome {
-    let ppath = display_path(roots, single_root, path);
+    let ppath = display_path(single_root, path);
     if let Err(err) = read_file(path, in_buf) {
         if !ops.quiet {
             print_path_error(buf, ppath, &err);
@@ -460,8 +462,8 @@ fn write_to_temp_file(dir: &Path, content: &[u8], permissions: fs::Permissions) 
         match open_opts.open(&temp_path) {
             Ok(mut file) => {
                 if let Err(err) = file
-                    .set_permissions(permissions)
-                    .and_then(|()| file.write_all(content))
+                    .write_all(content)
+                    .and_then(|()| file.set_permissions(permissions))
                 {
                     drop(file);
                     _ = remove_file(&temp_path);

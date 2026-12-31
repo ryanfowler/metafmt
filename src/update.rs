@@ -150,8 +150,32 @@ fn compare_versions(current: &str, latest: &str) -> Option<Ordering> {
         (None, None) => Ordering::Equal,
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
-        (Some(a), Some(b)) => a.cmp(b),
+        (Some(a), Some(b)) => compare_prerelease(a, b),
     })
+}
+
+#[cfg(feature = "self-update")]
+fn compare_prerelease(a: &str, b: &str) -> Ordering {
+    let mut a_parts = a.split('.');
+    let mut b_parts = b.split('.');
+    loop {
+        match (a_parts.next(), b_parts.next()) {
+            (Some(ap), Some(bp)) => {
+                let ord = match (parse_u64_digits(ap), parse_u64_digits(bp)) {
+                    (Some(an), Some(bn)) => an.cmp(&bn),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => ap.cmp(bp),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
 }
 
 fn new_writer() -> BufferWriter {
@@ -346,6 +370,14 @@ mod tests {
         assert_eq!(
             compare_versions("0.2.0", "v0.2.0-rc.1"),
             Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("0.2.0-rc.2", "v0.2.0-rc.10"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("0.2.0-alpha", "v0.2.0-alpha.1"),
+            Some(Ordering::Less)
         );
 
         // Invalid versions return None

@@ -6,6 +6,7 @@ pub mod json;
 pub mod markdown;
 pub mod sql;
 pub mod toml;
+pub mod xml;
 pub mod yaml;
 
 pub trait Format {
@@ -19,6 +20,7 @@ pub enum FileType {
     Markdown,
     Sql,
     Toml,
+    Xml,
     #[value(alias = "yml")]
     Yaml,
 }
@@ -37,6 +39,16 @@ impl FileType {
             Some(Self::Sql)
         } else if s.eq_ignore_ascii_case("toml") {
             Some(Self::Toml)
+        } else if s.eq_ignore_ascii_case("xml")
+            || s.eq_ignore_ascii_case("svg")
+            || s.eq_ignore_ascii_case("plist")
+            || s.eq_ignore_ascii_case("csproj")
+            || s.eq_ignore_ascii_case("xhtml")
+            || s.eq_ignore_ascii_case("xsd")
+            || s.eq_ignore_ascii_case("xsl")
+            || s.eq_ignore_ascii_case("xslt")
+        {
+            Some(Self::Xml)
         } else if s.eq_ignore_ascii_case("yaml") || s.eq_ignore_ascii_case("yml") {
             Some(Self::Yaml)
         } else {
@@ -56,6 +68,7 @@ impl FileType {
             Self::Markdown => markdown::Markdown::default().format(input),
             Self::Sql => sql::Sql::default().format(input),
             Self::Toml => toml::Toml::default().format(input),
+            Self::Xml => xml::Xml::default().format(input),
             Self::Yaml => yaml::Yaml::default().format(input),
         }
     }
@@ -95,13 +108,21 @@ mod tests {
                 Some(FileType::Toml)
             );
         }
+        for ext in [
+            "xml", "XML", "svg", "SVG", "plist", "csproj", "xhtml", "xsd", "xsl", "xslt",
+        ] {
+            assert_eq!(
+                FileType::from_str_case_insensitive(ext),
+                Some(FileType::Xml)
+            );
+        }
         for ext in ["yaml", "YAML", "yml", "YML", "Yaml"] {
             assert_eq!(
                 FileType::from_str_case_insensitive(ext),
                 Some(FileType::Yaml)
             );
         }
-        for ext in ["", "rs", "txt", "xml", "ini"] {
+        for ext in ["", "rs", "txt", "ini"] {
             assert_eq!(FileType::from_str_case_insensitive(ext), None);
         }
     }
@@ -129,6 +150,14 @@ mod tests {
             Some(FileType::Toml)
         );
         assert_eq!(
+            FileType::from_path(Path::new("pom.xml")),
+            Some(FileType::Xml)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("icon.SVG")),
+            Some(FileType::Xml)
+        );
+        assert_eq!(
             FileType::from_path(Path::new(".github/workflows/ci.YML")),
             Some(FileType::Yaml)
         );
@@ -144,6 +173,10 @@ mod tests {
         );
         assert_eq!(FileType::Sql.format("select 1").unwrap(), "SELECT\n  1\n");
         assert_eq!(FileType::Toml.format("a=1").unwrap(), "a = 1\n");
+        assert_eq!(
+            FileType::Xml.format("<a ><b/></a>").unwrap(),
+            "<a>\n  <b />\n</a>\n"
+        );
         assert_eq!(FileType::Yaml.format("a:   1").unwrap(), "a: 1\n");
         assert_eq!(
             FileType::Markdown.format("#  Title\n").unwrap(),

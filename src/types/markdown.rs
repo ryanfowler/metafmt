@@ -12,19 +12,20 @@ pub(crate) struct Markdown {
 
 impl Format for Markdown {
     fn format(&self, input: &str) -> Result<String, String> {
-        Ok(Formatter::default()
-            .with_code_formatter(Some(&|lang, code| {
+        let md = *self;
+        Formatter::default()
+            .code_formatter(move |lang, code| {
                 match lang {
-                    "json" | "jsonc" | "hjson" | "jwcc" => self.json.format(code),
-                    "md" => self.format(code),
-                    "sql" => self.sql.format(code),
-                    "toml" => self.toml.format(code),
-                    "yml" | "yaml" => self.yaml.format(code),
+                    "json" | "jsonc" | "hjson" | "jwcc" => md.json.format(code),
+                    "md" => md.format(code),
+                    "sql" => md.sql.format(code),
+                    "toml" => md.toml.format(code),
+                    "yml" | "yaml" => md.yaml.format(code),
                     _ => return None,
                 }
-                .map(Some)
-                .unwrap_or(None)
-            }))
-            .format_cmark(input))
+                .ok()
+            })
+            .format(input)
+            .map_err(|err| err.to_string())
     }
 }

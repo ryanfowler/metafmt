@@ -199,9 +199,9 @@ dependencies = [
 
 [[package]]
 name = "cmarkfmt"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b2acdba838cb1ef78b37e70c4a0c59c73f4693b191b65763e95eed615e4f0b8"
+checksum = "d1649d1e423c88c68718418583a18e5c991f4be0bf1466f47eae4a9d2c70ecf3"
 dependencies = [
  "pulldown-cmark",
  "unicode-width",

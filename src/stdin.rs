@@ -5,11 +5,11 @@ use std::{
 
 use crate::types::FileType;
 
-pub(crate) fn format(filetype: Option<String>) -> i32 {
+pub fn format(filetype: Option<String>) -> i32 {
     format_with_options(filetype, None)
 }
 
-pub(crate) fn format_with_options(filetype: Option<String>, filepath: Option<PathBuf>) -> i32 {
+pub fn format_with_options(filetype: Option<String>, filepath: Option<PathBuf>) -> i32 {
     let filetype = match resolve_filetype(filetype.as_deref(), filepath.as_deref()) {
         Ok(ft) => ft,
         Err(err) => {

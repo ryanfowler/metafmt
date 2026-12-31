@@ -411,11 +411,15 @@ fn tokenize(input: &str) -> Vec<Token> {
     tokens
 }
 
+fn split_header_comment(s: &str) -> (&str, Option<&str>) {
+    match find_inline_comment(s) {
+        Some(pos) => (s[..pos].trim_end(), Some(&s[pos..])),
+        None => (s.trim_end(), None),
+    }
+}
+
 fn is_block_scalar_header(s: &str) -> bool {
-    let header = match find_inline_comment(s) {
-        Some(pos) => s[..pos].trim_end(),
-        None => s.trim_end(),
-    };
+    let (header, _) = split_header_comment(s);
     let bytes = header.as_bytes();
     let Some((&first, rest)) = bytes.split_first() else {
         return false;
@@ -440,14 +444,8 @@ fn is_keep_chomping(header: &str) -> bool {
 
 fn split_block_scalar_header(s: &str) -> (String, Option<String>) {
     // Split "|-" or ">+" or "|2-" from trailing comment.
-    match find_inline_comment(s) {
-        Some(pos) => {
-            let header = s[..pos].trim_end().to_string();
-            let comment = s[pos..].to_string();
-            (header, Some(comment))
-        }
-        None => (s.to_string(), None),
-    }
+    let (header, comment) = split_header_comment(s);
+    (header.to_string(), comment.map(str::to_string))
 }
 
 fn find_mapping_colon(s: &str) -> Option<usize> {
@@ -1091,6 +1089,20 @@ mod tests {
             // Idempotency.
             assert_eq!(format_yaml(&result).unwrap(), result);
         }
+    }
+
+    #[test]
+    fn test_keep_chomping_followed_by_sibling_and_doc_marker() {
+        let input = "kept: |+\n  line one\n\nnext: value\n\n\n";
+        let result = format_yaml(input).unwrap();
+        assert_eq!(result, "kept: |+\n  line one\n\nnext: value\n");
+        assert_semantically_equivalent(input, &result);
+        assert_eq!(format_yaml(&result).unwrap(), result);
+
+        let multi = "kept: |+\n  line one\n---\nsecond: value\n\n\n";
+        let result_multi = format_yaml(multi).unwrap();
+        assert_eq!(result_multi, "kept: |+\n  line one\n---\nsecond: value\n");
+        assert_semantically_equivalent(multi, &result_multi);
     }
 
     #[test]

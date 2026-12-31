@@ -1,26 +1,30 @@
 use std::path::Path;
 
+use clap::ValueEnum;
+
 pub mod json;
 pub mod markdown;
 pub mod sql;
 pub mod toml;
 pub mod yaml;
 
-pub(crate) trait Format {
+pub trait Format {
     fn format(&self, input: &str) -> Result<String, String>;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FileType {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum FileType {
     Json,
+    #[value(alias = "md")]
     Markdown,
     Sql,
     Toml,
+    #[value(alias = "yml")]
     Yaml,
 }
 
 impl FileType {
-    pub(crate) fn from_str_case_insensitive(s: &str) -> Option<Self> {
+    pub fn from_str_case_insensitive(s: &str) -> Option<Self> {
         if s.eq_ignore_ascii_case("json")
             || s.eq_ignore_ascii_case("jsonc")
             || s.eq_ignore_ascii_case("hjson")
@@ -40,13 +44,13 @@ impl FileType {
         }
     }
 
-    pub(crate) fn from_path(path: &Path) -> Option<Self> {
+    pub fn from_path(path: &Path) -> Option<Self> {
         path.extension()
             .and_then(std::ffi::OsStr::to_str)
             .and_then(Self::from_str_case_insensitive)
     }
 
-    pub(crate) fn format(&self, input: &str) -> Result<String, String> {
+    pub fn format(&self, input: &str) -> Result<String, String> {
         match self {
             Self::Json => json::Json::default().format(input),
             Self::Markdown => markdown::Markdown::default().format(input),

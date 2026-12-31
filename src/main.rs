@@ -1,13 +1,13 @@
-mod fmt;
-mod stdin;
-mod types;
-mod update;
-
 use std::path::PathBuf;
 
 use clap::Parser;
 
-use crate::fmt::{ColorWhen, FileType};
+use metafmt::{
+    fmt::{self, ColorWhen},
+    stdin,
+    types::FileType,
+    update,
+};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -55,6 +55,10 @@ struct Cli {
     #[arg(long = "skip-type", value_enum, value_delimiter = ',')]
     skip_types: Vec<FileType>,
 
+    /// The filepath of the data provided via stdin (used to infer filetype).
+    #[arg(long)]
+    stdin_filepath: Option<PathBuf>,
+
     /// The filetype of the data provided via stdin.
     #[arg(long)]
     stdin_filetype: Option<String>,
@@ -78,18 +82,13 @@ fn main() {
     let exit_code = if cli.update {
         update::update()
     } else if cli.paths.len() == 1 && cli.paths[0].as_os_str() == "-" {
-        stdin::format(cli.stdin_filetype)
+        stdin::format_with_options(cli.stdin_filetype, cli.stdin_filepath)
     } else if cli.paths.iter().any(|p| p.as_os_str() == "-") {
         eprintln!("error: '-' cannot be combined with other paths");
         1
     } else {
-        let paths = if cli.paths.is_empty() {
-            vec![PathBuf::from("./")]
-        } else {
-            cli.paths
-        };
         fmt::format(
-            paths,
+            cli.paths,
             fmt::Options {
                 color: cli.color,
                 hidden: cli.hidden,

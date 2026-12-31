@@ -43,7 +43,7 @@ fn normalize_line_endings(input: &str) -> String {
 }
 
 fn format_document(doc: &mut DocumentMut) {
-    let doc_prefix = normalize_block_prefix(doc.decor().prefix().and_then(|s| s.as_str()), false);
+    let doc_prefix = normalize_block_prefix(doc.decor().prefix().and_then(|s| s.as_str()));
     doc.decor_mut().set_prefix(doc_prefix);
     doc.decor_mut().set_suffix("");
 
@@ -58,7 +58,7 @@ fn format_table(table: &mut Table, is_root: bool, is_dotted: bool) {
         let is_visible = !(table.is_implicit() && table.get_values().is_empty());
         if is_visible {
             let raw_prefix = table.decor().prefix().and_then(|s| s.as_str());
-            let mut prefix = normalize_block_prefix(raw_prefix, false);
+            let mut prefix = normalize_block_prefix(raw_prefix);
             if !prefix.starts_with('\n') {
                 prefix.insert(0, '\n');
             }
@@ -78,10 +78,8 @@ fn format_table(table: &mut Table, is_root: bool, is_dotted: bool) {
                 format_dotted_table_inline(it);
             }
             Item::Value(val) => {
-                let prefix = normalize_block_prefix(
-                    key.leaf_decor().prefix().and_then(|s| s.as_str()),
-                    false,
-                );
+                let prefix =
+                    normalize_block_prefix(key.leaf_decor().prefix().and_then(|s| s.as_str()));
                 key.leaf_decor_mut().set_prefix(prefix);
                 key.leaf_decor_mut().set_suffix(" ");
 
@@ -94,12 +92,30 @@ fn format_table(table: &mut Table, is_root: bool, is_dotted: bool) {
             Item::Table(subtable) => {
                 let sub_dotted = subtable.is_dotted();
                 if !sub_dotted {
-                    normalize_table_header_key_decor(key.leaf_decor_mut());
+                    if let Some(comment) = take_table_header_key_comment(key.leaf_decor_mut()) {
+                        let existing = subtable
+                            .decor()
+                            .prefix()
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("");
+                        let combined = format!("{comment}{existing}");
+                        subtable.decor_mut().set_prefix(combined);
+                    }
                 }
                 format_table(subtable, false, sub_dotted);
             }
             Item::ArrayOfTables(aot) => {
-                normalize_table_header_key_decor(key.leaf_decor_mut());
+                if let Some(comment) = take_table_header_key_comment(key.leaf_decor_mut()) {
+                    if let Some(first) = aot.iter_mut().next() {
+                        let existing = first
+                            .decor()
+                            .prefix()
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("");
+                        let combined = format!("{comment}{existing}");
+                        first.decor_mut().set_prefix(combined);
+                    }
+                }
                 for subtable in aot.iter_mut() {
                     format_table(subtable, false, false);
                 }
@@ -121,8 +137,7 @@ fn format_dotted_table_inline(it: &mut InlineTable) {
             }
         }
 
-        let prefix =
-            normalize_block_prefix(key.leaf_decor().prefix().and_then(|s| s.as_str()), false);
+        let prefix = normalize_block_prefix(key.leaf_decor().prefix().and_then(|s| s.as_str()));
         key.leaf_decor_mut().set_prefix(prefix);
         key.leaf_decor_mut().set_suffix(" ");
 
@@ -134,19 +149,18 @@ fn format_dotted_table_inline(it: &mut InlineTable) {
     }
 }
 
-fn normalize_table_header_key_decor(decor: &mut Decor) {
+fn take_table_header_key_comment(decor: &mut Decor) -> Option<String> {
     let raw_prefix = decor.prefix().and_then(|s| s.as_str());
-    if let Some(s) = raw_prefix {
+    let comment = raw_prefix.and_then(|s| {
         if s.contains('#') {
-            let prefix = normalize_block_prefix(Some(s), false);
-            decor.set_prefix(prefix);
+            Some(normalize_block_prefix(Some(s)))
         } else {
-            decor.set_prefix("");
+            None
         }
-    } else {
-        decor.set_prefix("");
-    }
+    });
+    decor.set_prefix("");
     decor.set_suffix("");
+    comment
 }
 
 fn format_value_inner(val: &mut Value, indent_level: usize) {
@@ -196,9 +210,9 @@ fn format_array(arr: &mut Array, indent_level: usize) {
     let elem_indent = INDENT.repeat(indent_level + 1);
     let close_indent = INDENT.repeat(indent_level);
 
-    for (i, elem) in arr.iter_mut().enumerate() {
+    for elem in arr.iter_mut() {
         let raw_prefix = elem.decor().prefix().and_then(|s| s.as_str()).unwrap_or("");
-        let prefix = normalize_multiline_elem_prefix(raw_prefix, &elem_indent, i > 0);
+        let prefix = normalize_multiline_elem_prefix(raw_prefix, &elem_indent);
         elem.decor_mut().set_prefix(prefix);
 
         let raw_suffix = elem.decor().suffix().and_then(|s| s.as_str()).unwrap_or("");
@@ -247,8 +261,7 @@ fn format_inline_table(it: &mut InlineTable, indent_level: usize) {
 
     let elem_indent = INDENT.repeat(indent_level + 1);
     let close_indent = INDENT.repeat(indent_level);
-    let mut index = 0usize;
-    format_inline_table_multiline(it, indent_level + 1, &elem_indent, &mut index);
+    format_inline_table_multiline(it, indent_level + 1, &elem_indent);
     it.set_trailing_comma(true);
     let trailing = normalize_multiline_trailing(
         it.trailing().as_str().unwrap_or(""),
@@ -302,19 +315,14 @@ fn format_inline_table_single_line(
     }
 }
 
-fn format_inline_table_multiline(
-    it: &mut InlineTable,
-    indent_level: usize,
-    elem_indent: &str,
-    index: &mut usize,
-) {
+fn format_inline_table_multiline(it: &mut InlineTable, indent_level: usize, elem_indent: &str) {
     for (mut key, val) in it.iter_mut() {
         key.dotted_decor_mut().set_prefix("");
         key.dotted_decor_mut().set_suffix("");
 
         if let Value::InlineTable(nested) = val {
             if nested.is_dotted() {
-                format_inline_table_multiline(nested, indent_level, elem_indent, index);
+                format_inline_table_multiline(nested, indent_level, elem_indent);
                 continue;
             }
         }
@@ -324,7 +332,7 @@ fn format_inline_table_multiline(
             .prefix()
             .and_then(|s| s.as_str())
             .unwrap_or("");
-        let prefix = normalize_multiline_elem_prefix(raw_prefix, elem_indent, *index > 0);
+        let prefix = normalize_multiline_elem_prefix(raw_prefix, elem_indent);
         key.leaf_decor_mut().set_prefix(prefix);
         key.leaf_decor_mut().set_suffix(" ");
 
@@ -334,7 +342,6 @@ fn format_inline_table_multiline(
         val.decor_mut().set_suffix(suffix);
 
         format_value_inner(val, indent_level);
-        *index += 1;
     }
 }
 
@@ -344,7 +351,7 @@ fn has_newline_or_comment(s: Option<&str>) -> bool {
 
 /// Normalize a block prefix before a table header or top-level key.
 /// Preserves comments (trimmed to column 0) and collapses consecutive blank lines to at most one.
-fn normalize_block_prefix(raw: Option<&str>, allow_leading_indent: bool) -> String {
+fn normalize_block_prefix(raw: Option<&str>) -> String {
     let Some(raw) = raw else {
         return String::new();
     };
@@ -360,9 +367,6 @@ fn normalize_block_prefix(raw: Option<&str>, allow_leading_indent: bool) -> Stri
     for (idx, line) in lines.iter().enumerate() {
         let is_last = idx + 1 == line_count;
         if is_last {
-            if allow_leading_indent {
-                out.push_str(line);
-            }
             break;
         }
         let trimmed = line.trim();
@@ -420,17 +424,13 @@ fn normalize_doc_trailing(raw: &str) -> String {
 }
 
 /// Normalize the prefix of an element inside a multiline array or multiline inline table.
-fn normalize_multiline_elem_prefix(
-    raw: &str,
-    elem_indent: &str,
-    allow_inline_comment: bool,
-) -> String {
+fn normalize_multiline_elem_prefix(raw: &str, elem_indent: &str) -> String {
     let mut out = String::new();
     let mut lines = raw.split('\n').peekable();
 
     if let Some(first) = lines.next() {
         let trimmed = first.trim();
-        if allow_inline_comment && trimmed.starts_with('#') {
+        if trimmed.starts_with('#') {
             out.push(' ');
             out.push_str(trimmed);
             out.push('\n');
@@ -460,7 +460,7 @@ fn normalize_multiline_elem_prefix(
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            if !prev_blank && out.len() > 1 {
+            if !prev_blank {
                 out.push('\n');
                 prev_blank = true;
             }

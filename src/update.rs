@@ -21,6 +21,7 @@ use tar::Archive;
 #[cfg(feature = "self-update")]
 use ureq::Agent;
 
+#[cfg(feature = "self-update")]
 type Error = Box<dyn std::error::Error>;
 
 #[cfg(feature = "self-update")]
@@ -29,7 +30,7 @@ static TARGET: &str = env!("TARGET");
 static VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(feature = "self-update")]
-pub(crate) fn update() -> i32 {
+pub fn update() -> i32 {
     let writer = new_writer();
     if let Err(err) = update_in_place(&writer) {
         _ = write_error(&writer, &err.to_string());
@@ -40,7 +41,7 @@ pub(crate) fn update() -> i32 {
 }
 
 #[cfg(not(feature = "self-update"))]
-pub(crate) fn update() -> i32 {
+pub fn update() -> i32 {
     let writer = new_writer();
     _ = write_error(&writer, "self-update was disabled at compile time");
     1
@@ -68,7 +69,9 @@ fn update_in_place(writer: &BufferWriter) -> Result<(), Error> {
         }
         Some(Ordering::Less) => {}
         None => {
-            if latest.trim_start_matches('v') == VERSION {
+            let latest_stripped = latest.strip_prefix('v').unwrap_or(&latest);
+            let current_stripped = VERSION.strip_prefix('v').unwrap_or(VERSION);
+            if latest_stripped == current_stripped {
                 let msg = format!("  already using the latest version (v{VERSION})");
                 return write_raw(writer, &msg);
             }
@@ -94,21 +97,61 @@ fn update_in_place(writer: &BufferWriter) -> Result<(), Error> {
 }
 
 #[cfg(feature = "self-update")]
-fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
+#[derive(Debug, PartialEq, Eq)]
+struct SemVer<'a> {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Option<&'a str>,
+}
+
+#[cfg(feature = "self-update")]
+fn parse_u64_digits(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+#[cfg(feature = "self-update")]
+fn parse_version(version: &str) -> Option<SemVer<'_>> {
     let version = version.strip_prefix('v').unwrap_or(version);
-    let mut parts = version.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
+    // Strip build metadata (+...) per SemVer 2.0.0.
+    let version = version.split('+').next().unwrap_or(version);
+    let (core, pre) = match version.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p)),
+        Some(_) => return None,
+        None => (version, None),
+    };
+    let mut parts = core.split('.');
+    let major = parse_u64_digits(parts.next()?)?;
+    let minor = parse_u64_digits(parts.next()?)?;
+    let patch = parse_u64_digits(parts.next()?)?;
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        pre,
+    })
 }
 
 #[cfg(feature = "self-update")]
 fn compare_versions(current: &str, latest: &str) -> Option<Ordering> {
-    Some(parse_version(current)?.cmp(&parse_version(latest)?))
+    let cur = parse_version(current)?;
+    let lat = parse_version(latest)?;
+    let core_ord = (cur.major, cur.minor, cur.patch).cmp(&(lat.major, lat.minor, lat.patch));
+    if core_ord != Ordering::Equal {
+        return Some(core_ord);
+    }
+    Some(match (cur.pre, lat.pre) {
+        (None, None) => Ordering::Equal,
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(a), Some(b)) => a.cmp(b),
+    })
 }
 
 fn new_writer() -> BufferWriter {
@@ -178,13 +221,13 @@ fn write_info(writer: &BufferWriter, msg: &str) -> Result<(), Error> {
     Ok(writer.print(&buf)?)
 }
 
-fn write_error(writer: &BufferWriter, msg: &str) -> Result<(), Error> {
+fn write_error(writer: &BufferWriter, msg: &str) -> io::Result<()> {
     let mut buf = writer.buffer();
     buf.set_color(ColorSpec::new().set_fg(Some(Color::Red)).set_bold(true))?;
     write!(&mut buf, "error:")?;
     buf.reset()?;
     writeln!(&mut buf, " {msg}")?;
-    Ok(writer.print(&buf)?)
+    writer.print(&buf)
 }
 
 /// TempDir represents a new temporary directory created with a random name.
@@ -215,10 +258,51 @@ mod tests {
 
     #[test]
     fn test_parse_version() {
-        assert_eq!(parse_version("0.1.9"), Some((0, 1, 9)));
-        assert_eq!(parse_version("v0.1.9"), Some((0, 1, 9)));
-        assert_eq!(parse_version("v10.20.30"), Some((10, 20, 30)));
-        assert_eq!(parse_version("0.0.0"), Some((0, 0, 0)));
+        assert_eq!(
+            parse_version("0.1.9"),
+            Some(SemVer {
+                major: 0,
+                minor: 1,
+                patch: 9,
+                pre: None,
+            })
+        );
+        assert_eq!(
+            parse_version("v0.1.9"),
+            Some(SemVer {
+                major: 0,
+                minor: 1,
+                patch: 9,
+                pre: None,
+            })
+        );
+        assert_eq!(
+            parse_version("v10.20.30"),
+            Some(SemVer {
+                major: 10,
+                minor: 20,
+                patch: 30,
+                pre: None,
+            })
+        );
+        assert_eq!(
+            parse_version("0.0.0"),
+            Some(SemVer {
+                major: 0,
+                minor: 0,
+                patch: 0,
+                pre: None,
+            })
+        );
+        assert_eq!(
+            parse_version("v1.2.3-beta.1+build.42"),
+            Some(SemVer {
+                major: 1,
+                minor: 2,
+                patch: 3,
+                pre: Some("beta.1"),
+            })
+        );
 
         assert_eq!(parse_version(""), None);
         assert_eq!(parse_version("v"), None);
@@ -226,7 +310,8 @@ mod tests {
         assert_eq!(parse_version("1.2.3.4"), None);
         assert_eq!(parse_version("1.2.a"), None);
         assert_eq!(parse_version("vv1.2.3"), None);
-        assert_eq!(parse_version("v1.2.3-beta.1"), None);
+        assert_eq!(parse_version("+1.2.3"), None);
+        assert_eq!(parse_version("1.2.3-"), None);
     }
 
     #[test]
@@ -248,8 +333,20 @@ mod tests {
         assert_eq!(compare_versions("1.9.9", "v2.0.0"), Some(Ordering::Less));
         assert_eq!(compare_versions("2.0.0", "v1.9.9"), Some(Ordering::Greater));
 
-        // Newer local/dev build is not downgraded
+        // Newer local/dev and pre-release builds are not downgraded
         assert_eq!(compare_versions("0.2.0", "v0.1.9"), Some(Ordering::Greater));
+        assert_eq!(
+            compare_versions("0.2.0-rc.1", "v0.1.9"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("0.2.0-rc.1", "v0.2.0"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("0.2.0", "v0.2.0-rc.1"),
+            Some(Ordering::Greater)
+        );
 
         // Invalid versions return None
         assert_eq!(compare_versions("0.1.9", "nightly"), None);

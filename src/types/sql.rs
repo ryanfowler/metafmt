@@ -12,7 +12,7 @@ impl Format for Sql {
             ..FormatOptions::default()
         };
         let mut out = format(input, &QueryParams::None, &opts);
-        if out.is_empty() {
+        if out.trim().is_empty() {
             return Ok(String::new());
         }
         out.push('\n');

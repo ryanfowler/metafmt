@@ -16,44 +16,33 @@ use diffy::{create_patch, PatchFormatter};
 use ignore::{overrides::OverrideBuilder, WalkBuilder, WalkState};
 use termcolor::{Buffer, BufferWriter, Color, ColorChoice, ColorSpec, WriteColor};
 
-use crate::types::{json::Json, markdown::Markdown, sql::Sql, toml::Toml, yaml::Yaml, Format};
+use crate::types::FileType;
 
 const DEFAULT_BUF_CAPACITY: usize = 4096;
 const MAX_BUF_CAPACITY: usize = 1024 * 1024;
 const TEMP_FILE_MAX_ATTEMPTS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
-pub(crate) enum ColorWhen {
+pub enum ColorWhen {
     #[default]
     Auto,
     Always,
     Never,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum FileType {
-    Json,
-    #[value(alias = "md")]
-    Markdown,
-    Sql,
-    Toml,
-    #[value(alias = "yml")]
-    Yaml,
-}
-
 #[derive(Default, Clone)]
-pub(crate) struct Options {
-    pub(crate) color: ColorWhen,
-    pub(crate) hidden: bool,
-    pub(crate) globs: Vec<String>,
-    pub(crate) parallel: Option<usize>,
-    pub(crate) diff: bool,
-    pub(crate) list_all: bool,
-    pub(crate) no_ignore: bool,
-    pub(crate) quiet: bool,
-    pub(crate) types: Vec<FileType>,
-    pub(crate) skip_types: Vec<FileType>,
-    pub(crate) write: bool,
+pub struct Options {
+    pub color: ColorWhen,
+    pub hidden: bool,
+    pub globs: Vec<String>,
+    pub parallel: Option<usize>,
+    pub diff: bool,
+    pub list_all: bool,
+    pub no_ignore: bool,
+    pub quiet: bool,
+    pub types: Vec<FileType>,
+    pub skip_types: Vec<FileType>,
+    pub write: bool,
 }
 
 impl Options {
@@ -68,13 +57,8 @@ impl Options {
     }
 }
 
-pub(crate) fn format(paths: Vec<PathBuf>, ops: Options) -> i32 {
-    let js = Json::default();
-    let md = Markdown::default();
-    let sql = Sql::default();
-    let tm = Toml::default();
-    let ym = Yaml::default();
-
+pub fn format(paths: Vec<PathBuf>, ops: Options) -> i32 {
+    let single_root = paths.len() == 1;
     let color_choice = match ops.color {
         ColorWhen::Always => ColorChoice::Always,
         ColorWhen::Never => ColorChoice::Never,
@@ -141,7 +125,7 @@ pub(crate) fn format(paths: Vec<PathBuf>, ops: Options) -> i32 {
                     return WalkState::Continue;
                 }
 
-                let Some(file_type) = file_type_from_path(path) else {
+                let Some(file_type) = FileType::from_path(path) else {
                     return WalkState::Continue;
                 };
                 if !ops.is_type_enabled(file_type) {
@@ -149,13 +133,15 @@ pub(crate) fn format(paths: Vec<PathBuf>, ops: Options) -> i32 {
                 }
 
                 buf.clear();
-                let outcome = match file_type {
-                    FileType::Json => check_file(&roots, path, &mut in_buf, &mut buf, js, &ops),
-                    FileType::Markdown => check_file(&roots, path, &mut in_buf, &mut buf, md, &ops),
-                    FileType::Sql => check_file(&roots, path, &mut in_buf, &mut buf, sql, &ops),
-                    FileType::Toml => check_file(&roots, path, &mut in_buf, &mut buf, tm, &ops),
-                    FileType::Yaml => check_file(&roots, path, &mut in_buf, &mut buf, ym, &ops),
-                };
+                let outcome = check_file(
+                    &roots,
+                    single_root,
+                    path,
+                    &mut in_buf,
+                    &mut buf,
+                    file_type,
+                    &ops,
+                );
                 if in_buf.capacity() > MAX_BUF_CAPACITY {
                     in_buf.clear();
                     in_buf.shrink_to(DEFAULT_BUF_CAPACITY);
@@ -174,20 +160,8 @@ pub(crate) fn format(paths: Vec<PathBuf>, ops: Options) -> i32 {
     out
 }
 
-fn file_type_from_path(path: &Path) -> Option<FileType> {
-    let ext = path.extension()?.to_str()?;
-    match ext.to_ascii_lowercase().as_str() {
-        "json" | "jsonc" | "hjson" | "jwcc" => Some(FileType::Json),
-        "md" => Some(FileType::Markdown),
-        "sql" => Some(FileType::Sql),
-        "toml" => Some(FileType::Toml),
-        "yaml" | "yml" => Some(FileType::Yaml),
-        _ => None,
-    }
-}
-
-fn display_path<'a>(roots: &[PathBuf], path: &'a Path) -> &'a Path {
-    if roots.len() == 1 {
+fn display_path<'a>(roots: &[PathBuf], single_root: bool, path: &'a Path) -> &'a Path {
+    if single_root {
         if let Ok(stripped) = path.strip_prefix(&roots[0]) {
             if !stripped.as_os_str().is_empty() {
                 return stripped;
@@ -223,10 +197,18 @@ fn build_walk(paths: &[PathBuf], ops: &Options, writer: &BufferWriter) -> Option
     }
     if !ops.no_ignore {
         builder.add_custom_ignore_filename(".metafmtignore");
+        builder.filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git");
     }
     if !ops.globs.is_empty() {
         let override_root = if paths.len() == 1 {
-            paths[0].as_path()
+            if paths[0].is_file() {
+                paths[0]
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+            } else {
+                paths[0].as_path()
+            }
         } else {
             Path::new(".")
         };
@@ -255,13 +237,14 @@ fn build_walk(paths: &[PathBuf], ops: &Options, writer: &BufferWriter) -> Option
 
 fn check_file(
     roots: &[PathBuf],
+    single_root: bool,
     path: &Path,
     in_buf: &mut String,
     buf: &mut Buffer,
-    formatter: impl Format,
+    file_type: FileType,
     ops: &Options,
 ) -> Outcome {
-    let ppath = display_path(roots, path);
+    let ppath = display_path(roots, single_root, path);
     if let Err(err) = read_file(path, in_buf) {
         if !ops.quiet {
             print_path_error(buf, ppath, &err);
@@ -269,7 +252,7 @@ fn check_file(
         return Outcome::Err;
     }
 
-    let out = match formatter.format(in_buf) {
+    let out = match file_type.format(in_buf) {
         Ok(out) => out,
         Err(err) => {
             if !ops.quiet {
@@ -463,19 +446,22 @@ fn write_file(path: &Path, content: &[u8]) -> Result<()> {
 }
 
 fn write_to_temp_file(dir: &Path, content: &[u8], permissions: fs::Permissions) -> Result<PathBuf> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
     let mut last_err = None;
     for _ in 0..TEMP_FILE_MAX_ATTEMPTS {
         let name: String = repeat_with(fastrand::alphanumeric).take(16).collect();
         let temp_path = dir.join(format!(".metafmt.{name}.tmp"));
-        match OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp_path)
-        {
+        let mut open_opts = OpenOptions::new();
+        open_opts.create_new(true).write(true);
+        #[cfg(unix)]
+        open_opts.mode(0o600);
+        match open_opts.open(&temp_path) {
             Ok(mut file) => {
                 if let Err(err) = file
-                    .write_all(content)
-                    .and_then(|()| fs::set_permissions(&temp_path, permissions))
+                    .set_permissions(permissions)
+                    .and_then(|()| file.write_all(content))
                 {
                     drop(file);
                     _ = remove_file(&temp_path);
@@ -508,34 +494,38 @@ mod tests {
     #[test]
     fn test_file_type_case_insensitive() {
         assert_eq!(
-            file_type_from_path(Path::new("foo.JSON")),
+            FileType::from_path(Path::new("foo.JSON")),
             Some(FileType::Json)
         );
         assert_eq!(
-            file_type_from_path(Path::new("foo.JsonC")),
+            FileType::from_path(Path::new("foo.JsonC")),
             Some(FileType::Json)
         );
         assert_eq!(
-            file_type_from_path(Path::new("README.MD")),
+            FileType::from_path(Path::new("README.MD")),
             Some(FileType::Markdown)
         );
         assert_eq!(
-            file_type_from_path(Path::new("query.SQL")),
+            FileType::from_path(Path::new("docs.markdown")),
+            Some(FileType::Markdown)
+        );
+        assert_eq!(
+            FileType::from_path(Path::new("query.SQL")),
             Some(FileType::Sql)
         );
         assert_eq!(
-            file_type_from_path(Path::new("Cargo.TOML")),
+            FileType::from_path(Path::new("Cargo.TOML")),
             Some(FileType::Toml)
         );
         assert_eq!(
-            file_type_from_path(Path::new("config.YML")),
+            FileType::from_path(Path::new("config.YML")),
             Some(FileType::Yaml)
         );
         assert_eq!(
-            file_type_from_path(Path::new("config.YAML")),
+            FileType::from_path(Path::new("config.YAML")),
             Some(FileType::Yaml)
         );
-        assert_eq!(file_type_from_path(Path::new("notes.txt")), None);
+        assert_eq!(FileType::from_path(Path::new("notes.txt")), None);
     }
 
     #[test]
